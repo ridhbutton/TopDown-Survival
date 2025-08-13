@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Top-Down Survival — Auto Aim</title>
+<style>
+  :root{--bg:#071026;--panel:rgba(0,0,0,0.78);--btn:#fff;--btn-txt:#000}
+  html,body{height:100%;margin:0;background:var(--bg);font-family:system-ui,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#fff}
+  .wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;flex-direction:column;padding:18px;box-sizing:border-box}
+  h1{margin:8px 0 14px;font-size:20px}
+  .game-frame{position:relative;border-radius:10px;overflow:hidden;background:#000;box-shadow:0 10px 30px rgba(0,0,0,0.6)}
+  canvas{display:block;background:#071026;touch-action:none}
+  .overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none}
+  .panel{pointer-events:auto;background:var(--panel);padding:18px;border-radius:10px;width:380px;text-align:center}
+  .panel h2{margin:0 0 10px;font-size:20px}
+  .btn{display:block;margin:8px 0;padding:10px 12px;border-radius:8px;border:0;background:var(--btn);color:var(--btn-txt);cursor:pointer;font-weight:600}
+  .hud{margin-top:10px;color:#cfe;max-width:980px;text-align:center;font-size:13px}
+  .footer{margin-top:8px;color:#9fb; font-size:12px}
+  @media (max-width:420px){ .panel{width:92vw} canvas{width:320px;height:180px} }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Top-Down Survival — Auto Aim</h1>
+  <div class="game-frame" id="frame">
+    <canvas id="gameCanvas" width="900" height="540"></canvas>
+
+    <!-- overlays -->
+    <div class="overlay" id="menuOverlay">
+      <div class="panel" id="mainMenu">
+        <h2>MAIN MENU</h2>
+        <button class="btn" id="playBtn">Play Game</button>
+        <button class="btn" id="exitBtn">Exit (Close Tab)</button>
+      </div>
+    </div>
+
+    <div class="overlay" id="difficultyOverlay" style="display:none">
+      <div class="panel">
+        <h2>SELECT DIFFICULTY</h2>
+        <button class="btn diffBtn" data-diff="Easy">Easy</button>
+        <button class="btn diffBtn" data-diff="Medium">Medium</button>
+        <button class="btn diffBtn" data-diff="Hard">Hard</button>
+		<button class="btn diffBtn" data-diff="Endless">Endless</button>
+        <button class="btn" id="diffBack">Back</button>
+      </div>
+    </div>
+
+    <div class="overlay" id="pauseOverlay" style="display:none">
+      <div class="panel">
+        <h2>PAUSED</h2>
+        <button class="btn" id="resumeBtn">Resume</button>
+        <button class="btn" id="exitToMenu">Exit to Main Menu</button>
+      </div>
+    </div>
+
+    <div class="overlay" id="resultOverlay" style="display:none">
+      <div class="panel" id="resultPanel">
+        <h2 id="resultTitle">RESULT</h2>
+        <div id="resultScore" style="margin:8px 0"></div>
+        <button class="btn" id="backToMenu">Back to Main Menu</button>
+        <button class="btn" id="playAgainBtn">Play Again (same)</button>
+      </div>
+    </div>
+
+  </div>
+
+  <div class="hud">
+    Controls: WASD to move — auto-aims and shoots nearest enemy — Esc to pause.<br>
+    Win: Easy 5 / Medium 10 / Hard 15.
+  </div>
+  <div class="footer">Open this file in your browser — no install required.</div>
+</div>
+
+<script>
+(() => {
+  const DIFFICULTIES = {
+    Easy:   { speed: 0.5, target: 5,  spawnCount: 2, spawnRate: 140 },
+    Medium: { speed: 0.8, target: 10, spawnCount: 3, spawnRate: 110 },
+    Hard:   { speed: 1.0, target: 15, spawnCount: 4, spawnRate: 90 },
+	Endless:{ speed: 0.9, target: Infinity, spawnCount: 3, spawnRate: 100 }
+  };
+
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+  const menuOverlay = document.getElementById('menuOverlay');
+  const difficultyOverlay = document.getElementById('difficultyOverlay');
+  const pauseOverlay = document.getElementById('pauseOverlay');
+  const resultOverlay = document.getElementById('resultOverlay');
+  const resultTitle = document.getElementById('resultTitle');
+  const resultScore = document.getElementById('resultScore');
+
+  document.getElementById('playBtn').onclick = ()=> { menuOverlay.style.display='none'; difficultyOverlay.style.display='flex'; };
+  document.getElementById('exitBtn').onclick = ()=> { try{ window.close(); }catch(e){} };
+  document.getElementById('diffBack').onclick = ()=> { difficultyOverlay.style.display='none'; menuOverlay.style.display='flex'; };
+  document.getElementById('resumeBtn').onclick = ()=> { togglePause(false); };
+  document.getElementById('exitToMenu').onclick = ()=> { stopGame(); showMenu(); };
+  document.getElementById('backToMenu').onclick = ()=> { showMenu(); };
+  document.getElementById('playAgainBtn').onclick = ()=> { startGame(currentDifficulty); };
+  document.querySelectorAll('.diffBtn').forEach(b=> b.onclick = (e) => {
+    const d = e.currentTarget.dataset.diff; startGame(d);
+  });
+
+  const keys = {};
+  window.addEventListener('keydown', e=> { keys[e.key.toLowerCase()] = true; if (e.key==='Escape') togglePause(); });
+  window.addEventListener('keyup', e=> { keys[e.key.toLowerCase()] = false; });
+
+  let audioCtx = null;
+  function getAudioCtx(){ if (!audioCtx){ try{ audioCtx = new (window.AudioContext||window.webkitAudioContext)(); }catch(e){ audioCtx = null; } } return audioCtx; }
+  function playBeep(freq=440,type='sine',dur=0.08,gain=0.12){ const ctx=getAudioCtx(); if(!ctx) return; try{ const o=ctx.createOscillator(); const g=ctx.createGain(); o.type=type; o.frequency.value=freq; g.gain.value=gain; o.connect(g); g.connect(ctx.destination); o.start(); o.stop(ctx.currentTime+dur);}catch(e){} }
+
+  function createPlayer(x,y){ return {x,y,r:14,speed:3.8}; }
+  function createBullet(x,y,dx,dy){ return {x,y,dx,dy,r:5,life:120}; }
+  function createEnemy(x,y,type,speed){ const e={x,y,r:15,type,speed}; if(type==='fast') e.r=12; if(type==='tank'){e.r=20; e.hp=2;} return e; }
+  function createParticle(x,y,dx,dy,life){ return {x,y,dx,dy,life}; }
+  function randEnemyType(){ const r=Math.random(); if(r<0.6) return 'normal'; if(r<0.85) return 'fast'; return 'tank'; }
+
+  let api = null;
+  let currentDifficulty = null;
+
+  function makeApi(canvasW, canvasH){
+    const state = {
+      player:null, bullets:[], enemies:[], particles:[], kills:0,
+      spawnTimer:0, spawnRate:110, enemyBaseSpeed:1.8, targetKills:5, spawnCount:2,
+      canvasW, canvasH, keys, lastShot:0, shotCooldown:50, screenShake:{x:0,y:0,decay:0.85}
+    };
+    let running = false;
+    let raf = null;
+
+    function spawnParticles(x,y,amount=8){
+      for(let k=0;k<amount;k++){
+        const ang=Math.random()*Math.PI*2; const spd=1+Math.random()*2.8;
+        state.particles.push(createParticle(x,y,Math.cos(ang)*spd,Math.sin(ang)*spd,20+Math.floor(Math.random()*20)));
+      }
+    }
+
+    function spawnWave(){
+      const s = state;
+      for(let i=0;i<s.spawnCount;i++){
+        const side=Math.floor(Math.random()*4);
+        let x,y;
+        if(side===0){x=Math.random()*s.canvasW;y=-30;}
+        else if(side===1){x=Math.random()*s.canvasW;y=s.canvasH+30;}
+        else if(side===2){x=-30;y=Math.random()*s.canvasH;}
+        else {x=s.canvasW+30;y=Math.random()*s.canvasH;}
+        const type=randEnemyType();
+        const speed=s.enemyBaseSpeed*(type==='fast'?1.8:type==='tank'?0.9:1);
+        s.enemies.push(createEnemy(x,y,type,speed));
+      }
+    }
+
+    function screenShake(amount=6){ state.screenShake.x=(Math.random()-0.5)*amount; state.screenShake.y=(Math.random()-0.5)*amount; }
+
+    function update(){
+      const s=state; if(!s.player) return; const p=s.player;
+      let vx=0,vy=0; if(s.keys['w']) vy-=1; if(s.keys['s']) vy+=1; if(s.keys['a']) vx-=1; if(s.keys['d']) vx+=1;
+      if(vx!==0||vy!==0){ const len=Math.hypot(vx,vy)||1; vx=(vx/len)*p.speed; vy=(vy/len)*p.speed; }
+      p.x=Math.max(p.r,Math.min(s.canvasW-p.r,p.x+vx)); p.y=Math.max(p.r,Math.min(s.canvasH-p.r,p.y+vy));
+
+      // auto-shoot at nearest enemy
+      s.lastShot++;
+      if (s.enemies.length > 0 && s.lastShot > s.shotCooldown) {
+        let nearest = null, nearestDist = Infinity;
+        for (const e of s.enemies) {
+          const dist = Math.hypot(e.x - p.x, e.y - p.y);
+          if (dist < nearestDist) {
+            nearestDist = dist;
+            nearest = e;
+          }
+        }
+        if (nearest) {
+          s.lastShot = 0;
+          const dx = nearest.x - p.x;
+          const dy = nearest.y - p.y;
+          const len = Math.max(0.001, Math.hypot(dx, dy));
+          const speed = 10.5;
+          s.bullets.push(createBullet(p.x, p.y, (dx / len) * speed, (dy / len) * speed));
+          playBeep(1200, 'sawtooth', 0.06, 0.06);
+        }
+      }
+
+      for(let i=s.bullets.length-1;i>=0;i--){ const b=s.bullets[i]; b.x+=b.dx; b.y+=b.dy; b.life--; if(b.x<-50||b.x>s.canvasW+50||b.y<-50||b.y>s.canvasH+50||b.life<=0) s.bullets.splice(i,1); }
+      for(let i=s.enemies.length-1;i>=0;i--){
+        const e=s.enemies[i]; const dx=p.x-e.x, dy=p.y-e.y; const len=Math.hypot(dx,dy)||1; e.x+=(dx/len)*e.speed; e.y+=(dy/len)*e.speed;
+        if(Math.hypot(e.x-p.x,e.y-p.y)<e.r+p.r){ playBeep(120,'sine',0.4,0.25); screenShake(14); stop(); showResult(false,s.kills); return; }
+        let hit=false;
+        for(let j=s.bullets.length-1;j>=0;j--){
+          const b=s.bullets[j]; if(Math.hypot(e.x-b.x,e.y-b.y)<e.r+b.r){
+            s.bullets.splice(j,1);
+            if(e.type==='tank'){
+              e.hp=(e.hp||2)-1; if(e.hp<=0){ spawnParticles(e.x,e.y,14); playBeep(320+Math.random()*120,'triangle',0.12,0.14); s.enemies.splice(i,1); s.kills++; }
+              else { playBeep(220,'square',0.06,0.08); }
+            } else {
+              spawnParticles(e.x,e.y,10); playBeep(e.type==='fast'?1400:560,'sine',0.06,0.08); s.enemies.splice(i,1); s.kills++;
+            }
+            hit=true; break;
+          }
+        }
+        if(hit) continue;
+      }
+      for(let i=s.particles.length-1;i>=0;i--){ const pt=s.particles[i]; pt.x+=pt.dx; pt.y+=pt.dy; pt.life--; pt.dx*=0.98; pt.dy*=0.98; if(pt.life<=0) s.particles.splice(i,1); }
+      s.spawnTimer++; if(s.spawnTimer>=s.spawnRate){ s.spawnTimer=0; spawnWave(); }
+      if(s.targetKills !== Infinity && s.kills >= s.targetKills){ playBeep(900,'sine',0.14,0.14); stop(); showResult(true,s.kills); return; }
+      s.screenShake.x*=s.screenShake.decay; s.screenShake.y*=s.screenShake.decay;
+    }
+
+    function draw(){
+      const s=state; if(!s.player) return; const w=s.canvasW, h=s.canvasH;
+      ctx.save(); ctx.clearRect(0,0,w,h);
+      ctx.translate(s.screenShake.x, s.screenShake.y);
+      ctx.fillStyle='#0b1220'; ctx.fillRect(0,0,w,h);
+      ctx.globalAlpha=0.04; ctx.strokeStyle='#fff'; ctx.lineWidth=1;
+      for(let gx=0;gx<w;gx+=40){ ctx.beginPath(); ctx.moveTo(gx+0.5,0); ctx.lineTo(gx+0.5,h); ctx.stroke(); }
+      for(let gy=0;gy<h;gy+=40){ ctx.beginPath(); ctx.moveTo(0,gy+0.5); ctx.lineTo(w,gy+0.5); ctx.stroke(); }
+      ctx.globalAlpha=1;
+      for(const b of s.bullets){ ctx.beginPath(); ctx.fillStyle='#fff'; ctx.arc(b.x,b.y,b.r,0,Math.PI*2); ctx.fill(); }
+      for(const e of s.enemies){ ctx.beginPath(); ctx.fillStyle=(e.type==='fast'?'#ff726f':e.type==='tank'?'#b23c3c':'#ff4444'); ctx.arc(e.x,e.y,e.r,0,Math.PI*2); ctx.fill(); ctx.strokeStyle='rgba(0,0,0,0.25)'; ctx.stroke(); if(e.type==='tank'){ ctx.fillStyle='#fff'; ctx.font='12px system-ui'; ctx.fillText('HP:'+ (e.hp||2), e.x-12, e.y+4); } }
+      for(const pt of s.particles){ ctx.beginPath(); ctx.fillStyle='rgba(255,200,120,0.9)'; ctx.arc(pt.x,pt.y,2.2,0,Math.PI*2); ctx.fill(); }
+      const p=s.player; ctx.beginPath(); ctx.fillStyle='#2b7cff'; ctx.arc(p.x,p.y,p.r,0,Math.PI*2); ctx.fill(); ctx.strokeStyle='#003f8a'; ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle='#fff'; ctx.font='16px system-ui'; ctx.fillText(`Kills: ${s.kills} / ${s.targetKills}`, 12, 22); ctx.fillText(`Enemies: ${s.enemies.length}`, 12, 42);
+    }
+
+    function loop(){ if(!running) return; update(); draw(); raf=requestAnimationFrame(loop); }
+    function start(diff){ const d = DIFFICULTIES[diff]; state.player=createPlayer(state.canvasW/2,state.canvasH/2); state.bullets=[]; state.enemies=[]; state.particles=[]; state.kills=0; state.spawnTimer=0; state.enemyBaseSpeed=d.speed; state.targetKills=d.target; state.spawnCount=d.spawnCount; state.spawnRate=d.spawnRate; state.lastShot=0; running=true; api.running=true; raf=requestAnimationFrame(loop); currentDifficulty = diff; }
+    function stop(){ running=false; api.running=false; if(raf) cancelAnimationFrame(raf); }
+
+    const api = { start, stop, state, running };
+    return api;
+  }
+
+  function resizeCanvas(){ const ratio = window.devicePixelRatio||1; const w = Math.min(1100, window.innerWidth*0.9); const h = Math.min(720, window.innerHeight*0.8); canvas.style.width = w + 'px'; canvas.style.height = h + 'px'; canvas.width = Math.floor(w * ratio); canvas.height = Math.floor(h * ratio); }
+  window.addEventListener('resize', resizeCanvas);
+  resizeCanvas();
+
+  function showMenu(){ menuOverlay.style.display='flex'; difficultyOverlay.style.display='none'; pauseOverlay.style.display='none'; resultOverlay.style.display='none'; if(api && api.running) api.stop(); api=null; currentDifficulty=null; }
+  function showResult(won, kills){ resultTitle.textContent = won ? 'YOU WIN!' : 'GAME OVER'; resultScore.textContent = `Score: ${kills}`; resultOverlay.style.display='flex'; menuOverlay.style.display='none'; difficultyOverlay.style.display='none'; pauseOverlay.style.display='none'; }
+  function togglePause(){ if(!api) return; if(api.running){ api.stop(); pauseOverlay.style.display='flex'; } else { api.start(currentDifficulty); pauseOverlay.style.display='none'; } }
+  function startGame(diff){ api = makeApi(canvas.width, canvas.height); difficultyOverlay.style.display='none'; menuOverlay.style.display='none'; pauseOverlay.style.display='none'; resultOverlay.style.display='none'; api.start(diff); }
+
+})();
+</script>
+</body>
+</html>
